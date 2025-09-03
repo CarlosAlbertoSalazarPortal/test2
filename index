@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>30‑Second Health Scan (rPPG Demo)</title>
+  <style>
+    :root { --bg:#0b1020; --card:#121830; --muted:#95a3b3; --accent:#4da3ff; --good:#27ae60; --warn:#f1c40f; --bad:#e74c3c; }
+    *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Ubuntu,Arial,sans-serif;background:linear-gradient(180deg,#0a0f1d,#0f1730);color:#e7edf5}
+    .wrap{max-width:980px;margin:32px auto;padding:0 16px}
+    header h1{margin:0;font-size:1.8rem} header p{color:var(--muted);margin:.5rem 0 0}
+    .grid{display:grid;gap:16px}
+    .grid.cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .grid.cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+    @media (max-width:880px){.grid.cols-2,.grid.cols-3{grid-template-columns:1fr}}
+    .card{background:var(--card);border:1px solid #1c2442;border-radius:14px;padding:16px}
+    .steps li{margin:.5rem 0}
+    button.primary{background:var(--accent);border:none;color:#00122b;border-radius:12px;padding:14px 18px;font-weight:600;cursor:pointer}
+    button.primary[disabled]{opacity:.5;cursor:not-allowed}
+    .stage{position:relative;background:#0c132a;border:1px solid #1f2850;border-radius:16px;overflow:hidden;aspect-ratio:16/10}
+    video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+    .overlay{position:absolute;inset:0;pointer-events:none}
+    .hud{position:absolute;inset:auto 12px 12px auto;background:rgba(10,16,35,.65);backdrop-filter:blur(6px);border:1px solid #24305c;border-radius:12px;padding:8px 10px;font-size:.9rem}
+    .count{font-feature-settings:"tnum" 1;letter-spacing:.5px}
+    .meter{height:10px;background:#101733;border-radius:99px;overflow:hidden;border:1px solid #1c2446}
+    .meter>i{display:block;height:100%;background:var(--accent);width:0%}
+    .muted{color:var(--muted)}
+    .kpi{display:flex;align-items:baseline;gap:8px}
+    .kpi b{font-size:1.8rem}
+    .tag{display:inline-block;border:1px solid #2a3466;border-radius:999px;padding:4px 10px;color:#b8c4d9;font-size:.85rem}
+    footer{margin:24px 0;color:#a9b6cc;font-size:.9rem}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="grid cols-2" style="align-items:center">
+      <div>
+        <h1>30‑Second Health Scan <span class="tag">rPPG Demo</span></h1>
+        <p>This demo estimates heart rate, HRV (RMSSD), and breathing rate from a 30‑second face video using on‑device rPPG. Keep still, look at the camera, and ensure good lighting.</p>
+      </div>
+      <ul class="card steps">
+        <li>💡 Good, even lighting (avoid backlight)</li>
+        <li>📷 Camera at eye level, face centered</li>
+        <li>🤫 Don’t talk or move during the scan</li>
+        <li>⏱️ Takes ~30 seconds</li>
+      </ul>
+    </header>
+
+    <main class="grid cols-2" style="margin-top:16px">
+      <section class="card">
+        <div class="stage">
+          <video id="video" playsinline autoplay muted></video>
+          <canvas id="overlay"></canvas>
+          <div class="hud"><span class="count" id="time">00:00</span> / 00:30</div>
+        </div>
+        <div style="margin-top:12px" class="grid cols-2">
+          <button id="startBtn" class="primary">Start 30‑sec Scan</button>
+          <div>
+            <div class="meter"><i id="progress"></i></div>
+            <div class="muted" style="margin-top:6px">Progress</div>
+          </div>
+        </div>
+        <p id="status" class="muted" style="margin-top:10px">Idle. Camera never leaves your device.</p>
+      </section>
+
+      <section class="card">
+        <h3 style="margin-top:0">Results</h3>
+        <div class="grid cols-3" id="results">
+          <div class="card">
+            <div class="kpi"><b id="hr">—</b><span>bpm</span></div>
+            <div class="muted">Heart rate</div>
+          </div>
+          <div class="card">
+            <div class="kpi"><b id="rmssd">—</b><span>ms</span></div>
+            <div class="muted">HRV (RMSSD)</div>
+          </div>
+          <div class="card">
+            <div class="kpi"><b id="rr">—</b><span>brpm</span></div>
+            <div class="muted">Respiratory rate</div>
+          </div>
+          <div class="card">
+            <div class="kpi"><b id="quality">—</b></div>
+            <div class="muted">Signal quality</div>
+          </div>
+          <div class="card">
+            <div class="kpi"><b id="beats">—</b></div>
+            <div class="muted">Detected beats</div>
+          </div>
+          <div class="card">
+            <div class="kpi"><b id="snr">—</b></div>
+            <div class="muted">Heuristics SNR</div>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:10px">Tip: if results look off, improve lighting, fill the box with your face, and repeat.</p>
+      </section>
+    </main>
+
+    <footer>
+      <strong>Disclaimer:</strong> This demo is not a medical device. Estimates can be affected by movement, lighting, camera quality, skin tone, makeup, and more. Do not use for diagnosis or treatment decisions.
+    </footer>
+  </div>
+
+  <script>
+  // --- Utilities ---
+  const mean = arr => arr.reduce((a,b)=>a+b,0)/arr.length;
+  const std = arr => {
+    const m = mean(arr); let s=0; for (let v of arr) s += (v-m)*(v-m);
+    return Math.sqrt(s / Math.max(1, arr.length-1));
+  };
+  function movingAverage(arr, win) {
+    const out = new Float64Array(arr.length);
+    let acc = 0;
+    for (let i=0;i<arr.length;i++){
+      acc += arr[i];
+      if (i>=win) acc -= arr[i-win];
+      out[i] = acc / Math.min(i+1, win);
+    }
+    return out;
+  }
+  function detrend(arr, win) {
+    const ma = movingAverage(arr, win);
+    const out = new Float64Array(arr.length);
+    for (let i=0;i<arr.length;i++) out[i] = arr[i] - ma[i];
+    return out;
+  }
+
+  // --- POS rPPG (Wang et al., 2016) sliding-window with overlap-add ---
+  function posRPPG(R, G, B, fs) {
+    const N = R.length, H = new Float64Array(N);
+    const l = Math.max(32, Math.round(1.6 * fs)); // ~1.6 s window
+    for (let n = 0; n < N; n++) {
+      const m = n - l + 1;
+      if (m < 0) continue;
+      const r = R.slice(m, n+1), g = G.slice(m, n+1), b = B.slice(m, n+1);
+      // temporal normalization: (x - mean) / mean
+      const mr = mean(r), mg = mean(g), mb = mean(b);
+      const rn = r.map(v => (v - mr) / (mr || 1));
+      const gn = g.map(v => (v - mg) / (mg || 1));
+      const bn = b.map(v => (v - mb) / (mb || 1));
+      // project onto plane orthogonal to [1,1,1]: z1=[0,1,-1], z2=[2,-1,-1]
+      const L = rn.length;
+      const s1 = new Float64Array(L);
+      const s2 = new Float64Array(L);
+      for (let i=0;i<L;i++){ s1[i] = gn[i] - bn[i]; s2[i] = 2*rn[i] - gn[i] - bn[i]; }
+      const a = (std(s1) || 1) / (std(s2) || 1);
+      const h = new Float64Array(L);
+      const mh = mean(s1) + a*mean(s2);
+      for (let i=0;i<L;i++) h[i] = (s1[i] + a*s2[i]) - mh; // alpha-tuned, de-mean
+      // overlap-add
+      for (let i=0;i<L;i++) H[m+i] += h[i];
+    }
+    // light detrend to remove drift
+    const win = Math.max(5, Math.round(0.6 * fs));
+    return detrend(H, win);
+  }
+
+  // simple peak detector for cardiac peaks
+  function findPeaks(sig, fs) {
+    const N = sig.length;
+    // normalize
+    const m = mean(sig), s = std(sig)||1;
+    const x = sig.map(v => (v-m)/s);
+    const minDist = Math.round(0.3 * fs);  // ~180 bpm upper bound
+    const maxDist = Math.round(1.5 * fs);  // ~40 bpm lower bound
+    const thr = 0.5; // z-score threshold
+    const idx = [];
+    let last = -minDist;
+    for (let i=1;i<N-1;i++){
+      if (x[i] > thr && x[i] >= x[i-1] && x[i] > x[i+1] && (i - last) >= minDist) {
+        idx.push(i); last = i;
+      }
+    }
+    // prune implausible long gaps
+    const pruned = [ ];
+    for (let i=0;i<idx.length;i++){
+      if (pruned.length===0){ pruned.push(idx[i]); continue; }
+      const gap = idx[i]-pruned[pruned.length-1];
+      if (gap <= maxDist) pruned.push(idx[i]);
+    }
+    return pruned;
+  }
+
+  // Autocorr-based fundamental estimator within [fmin,fmax]
+  function freqByAutocorr(sig, fs, fmin, fmax) {
+    const minLag = Math.max(1, Math.floor(fs / fmax));
+    const maxLag = Math.min(sig.length-3, Math.floor(fs / fmin));
+    // normalize
+    const m = mean(sig), s = std(sig)||1;
+    const x = sig.map(v => (v-m)/s);
+    let bestLag = 0, best = -Infinity;
+    for (let lag = minLag; lag <= maxLag; lag++){
+      let acc = 0;
+      for (let i=0;i+lag<x.length;i++) acc += x[i]*x[i+lag];
+      if (acc > best){ best = acc; bestLag = lag; }
+    }
+    return bestLag ? fs / bestLag : 0;
+  }
+
+  function estimateRespRate(pulse, fs) {
+    // envelope via rectification + smoothing, then autocorr within 0.1–0.4 Hz
+    const absSig = pulse.map(v => Math.abs(v));
+    const env = movingAverage(absSig, Math.max(3, Math.round(0.5*fs))); // ~0.5s
+    const envLP = movingAverage(env, Math.max(3, Math.round(1.2*fs)));  // ~1.2s
+    const f = freqByAutocorr(Array.from(envLP), fs, 0.1, 0.4); // 6–24 brpm
+    return f ? (f*60) : 0;
+  }
+
+  function fmt(n, digits=0){ return Number.isFinite(n) ? n.toFixed(digits) : "—"; }
+
+  // --- Capture & UI ---
+  const startBtn = document.getElementById('startBtn');
+  const video = document.getElementById('video');
+  const overlay = document.getElementById('overlay');
+  const ctx = overlay.getContext('2d');
+  const statusEl = document.getElementById('status');
+  const progressEl = document.getElementById('progress');
+  const timeEl = document.getElementById('time');
+  const outHR = v=>document.getElementById('hr').textContent=v;
+  const outRMSSD = v=>document.getElementById('rmssd').textContent=v;
+  const outRR = v=>document.getElementById('rr').textContent=v;
+  const outQuality = v=>document.getElementById('quality').textContent=v;
+  const outBeats = v=>document.getElementById('beats').textContent=v;
+  const outSNR = v=>document.getElementById('snr').textContent=v;
+
+  let raf = null, stream = null;
+
+  async function start() {
+    startBtn.disabled = true;
+    outHR('—'); outRMSSD('—'); outRR('—'); outQuality('—'); outBeats('—'); outSNR('—');
+    statusEl.textContent = 'Requesting camera…';
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: {ideal: 1280}, height:{ideal:720} }, audio: false });
+    } catch(e){
+      statusEl.textContent = 'Camera permission denied or unavailable.';
+      startBtn.disabled = false; return;
+    }
+    video.srcObject = stream;
+    await video.play();
+    overlay.width = video.videoWidth;
+    overlay.height = video.videoHeight;
+    const W = overlay.width, H = overlay.height;
+
+    // ROI: centered rectangle covering cheeks/forehead area (adjusted for portrait webcams)
+    const boxW = Math.floor(W * 0.38);
+    const boxH = Math.floor(H * 0.32);
+    const boxX = Math.floor((W - boxW)/2);
+    const boxY = Math.floor(H * 0.28);
+
+    const procCanvas = document.createElement('canvas');
+    const pctx = procCanvas.getContext('2d', { willReadFrequently: true });
+    procCanvas.width = W; procCanvas.height = H;
+
+    const R=[], G=[], B=[], T=[];
+    const DURATION = 30_000; // ms
+    const t0 = performance.now();
+
+    statusEl.textContent = 'Scanning… keep still.';
+    function drawOverlay(now){
+      ctx.clearRect(0,0,W,H);
+      // dim background
+      ctx.fillStyle = 'rgba(5,10,25,0.15)'; ctx.fillRect(0,0,W,H);
+      // face box
+      ctx.strokeStyle = '#ff5a5a'; ctx.lineWidth = 3; ctx.setLineDash([10,6]);
+      ctx.strokeRect(boxX, boxY, boxW, boxH);
+      ctx.setLineDash([]);
+      const elapsed = now - t0;
+      // progress/time
+      const secs = Math.min(30, Math.floor(elapsed/1000));
+      const mm = String(Math.floor(secs/60)).padStart(2,'0');
+      const ss = String(secs%60).padStart(2,'0');
+      timeEl.textContent = `${mm}:${ss}`;
+      progressEl.style.width = `${Math.min(100, (elapsed/DURATION)*100)}%`;
+    }
+
+    function sample(now){
+      if (!video.videoWidth) { raf = requestAnimationFrame(sample); return; }
+      pctx.drawImage(video, 0, 0, W, H);
+      const img = pctx.getImageData(boxX, boxY, boxW, boxH).data;
+      let r=0,g=0,b=0; const n = boxW*boxH;
+      for (let i=0;i<img.length;i+=4){ r += img[i]; g += img[i+1]; b += img[i+2]; }
+      R.push(r/n); G.push(g/n); B.push(b/n); T.push(performance.now());
+      drawOverlay(now);
+      if (now - t0 >= DURATION) { finish(); return; }
+      raf = requestAnimationFrame(sample);
+    }
+    raf = requestAnimationFrame(sample);
+
+    async function finish(){
+      cancelAnimationFrame(raf); raf=null;
+      statusEl.textContent = 'Processing…';
+      // stop camera
+      for (const tr of stream.getTracks()) tr.stop();
+      // compute fs from timestamps
+      const elapsed = (T[T.length-1]-T[0])/1000;
+      const fs = Math.max(10, Math.min(60, Math.round((T.length/elapsed))));
+      // rPPG signal
+      const Hsig = posRPPG(R, G, B, fs);
+      // cardiac fundamental via autocorr (0.7–3 Hz => 42–180 bpm)
+      const f_hr = freqByAutocorr(Array.from(Hsig), fs, 0.7, 3.0);
+      const bpm = f_hr ? (f_hr*60) : 0;
+
+      // peak-based intervals for HR / HRV
+      const peaks = findPeaks(Array.from(Hsig), fs);
+      const IBIs = [];
+      for (let i=1;i<peaks.length;i++) IBIs.push((peaks[i]-peaks[i-1])/fs); // seconds
+      const beats = peaks.length;
+      let hrEst = 0, rmssd = 0, sdnn = 0;
+      if (IBIs.length >= 4){
+        const meanIBI = mean(IBIs);
+        hrEst = 60 / meanIBI;
+        const diffIBI = [];
+        for (let i=1;i<IBIs.length;i++) diffIBI.push( (IBIs[i]-IBIs[i-1]) * 1000 ); // ms
+        rmssd = diffIBI.length ? Math.sqrt(mean(diffIBI.map(x=>x*x))) : 0;
+        sdnn = std(IBIs.map(x=>x*1000));
+      }
+
+      // respiration estimate (envelope autocorr 0.1–0.4 Hz)
+      const brpm = estimateRespRate(Array.from(Hsig), fs);
+
+      // simple quality & SNR heuristics
+      const cvIBI = IBIs.length ? (std(IBIs)/mean(IBIs)) : 999;
+      const quality = cvIBI<0.12 ? 'good' : (cvIBI<0.22?'ok':'poor');
+      // crude bandpower ratio around HR vs. rest using autocorr proxy
+      const f_est = (hrEst||bpm)/60;
+      const snr = f_est ? Math.min(10, Math.max(0, (f_hr?1:0) + (1/(cvIBI||1e-6)))) : 0;
+
+      outHR( fmt(hrEst || bpm, 0) );
+      outRMSSD( fmt(rmssd, 0) );
+      outRR( fmt(brpm, 0) );
+      outQuality( quality );
+      outBeats( `${beats}` );
+      outSNR( snr.toFixed(1) );
+
+      statusEl.textContent = 'Done. You can repeat the scan if needed.';
+    }
+  }
+
+  document.getElementById('startBtn').addEventListener('click', start);
+  </script>
+</body>
+</html>
